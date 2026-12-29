@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CloudWise</title>
+<style>body{font-family:system-ui;max-width:760px;margin:auto;padding:16px;background:#f5f8fc;color:#123}section{background:#fff;border-radius:10px;padding:14px;margin:12px 0}input[type=number],textarea{width:100%;box-sizing:border-box;padding:6px}label{display:block;margin:8px 0}button{background:#1d4e89;color:#fff;border:0;padding:10px 18px;border-radius:6px}td,th{padding:6px 10px;border-bottom:1px solid #ddd;text-align:left}#c{display:flex;align-items:flex-end;height:140px;gap:2px}#c div{flex:1;background:#1d4e89}#c .b{background:#c0392b}</style>
+<h1>CloudWise: Cloud Cost Advisor</h1>
+<section>
+<label>Users<input type="number" id="u" value="100"></label>
+<label>Requests per second, 24 hourly values<textarea id="t" rows="3">20,15,10,10,15,30,60,120,250,400,500,450,350,380,420,400,300,220,180,150,100,70,40,25</textarea></label>
+<label>Storage GB<input type="number" id="s" value="100"></label>
+<label>Data out GB per month<input type="number" id="d" value="200"></label>
+<label><input type="checkbox" id="os"> Need OS-level control</label>
+<label><input type="checkbox" id="camp"> Data must stay on campus</label>
+<button onclick="run()">Estimate</button></section>
+<section id="r"></section>
+<section><b>Instances per hour</b> (red = SLA breach)<div id="c"></div></section>
+<script>
+const $=i=>document.getElementById(i),rs=x=>'₹'+Math.round(x).toLocaleString('en-IN');
+function run(){
+const t=$('t').value.split(',').map(Number);
+if(t.length!==24||t.some(x=>!(x>=0))){$('r').textContent='Enter exactly 24 non-negative numbers.';$('c').innerHTML='';return}
+const need=cap=>t.map(x=>Math.max(1,Math.ceil(x/(cap*.7))));
+const serve=n=>n.map((v,i)=>Math.min(v,n[(i+23)%24]));
+const sum=a=>a.reduce((x,y)=>x+y,0),extra=$('s').value*2+$('d').value*5;
+const vms=[[100,4],[200,8],[400,16]];
+const best=f=>Math.min(...vms.map(f));
+const od=best(([c,p])=>sum(serve(need(c)))*p*30);
+const res=best(([c,p])=>Math.max(...need(c))*p*.6*720);
+const paas=sum(serve(need(150)))*6*30;
+const prem=Math.max(...need(400))*(240000/36+3000);
+const rows=[['IaaS on-demand',od,extra],['IaaS reserved',res,extra],['PaaS',paas,extra],['SaaS',$('u').value*150,0],['On-premise',prem,0]];
+const n=need(150),v=serve(n),peak=Math.max(...n),camp=$('camp').checked,os=$('os').checked;
+const spiky=Math.max(...t)>2*sum(t)/24;
+const model=camp||os?'IaaS':'PaaS',dep=camp?(spiky?'Hybrid':'Private'):'Public';
+const why=(camp?'Data must stay on campus'+(spiky?', and peaks can burst to public cloud (sensitive data stays on campus).':', and load is steady.'):'No campus restriction, so public cloud.')+(os?' OS control needs IaaS.':camp?' Own servers are managed at VM level.':' No OS control needed, so PaaS is simpler.');
+const br=v.filter((x,i)=>x<n[i]).length;
+$('r').innerHTML=`<h2>${model} + ${dep} cloud</h2><p>${why}</p><table><tr><th>Option<th>Compute<th>Storage + transfer<th>Total / 30 days</tr>${rows.map(([a,b,e])=>`<tr><td>${a}<td>${rs(b)}<td>${rs(e)}<td><b>${rs(b+e)}</b>`).join('')}</table><p>PaaS simulation: waste with fixed peak provisioning ${Math.round(100*(1-sum(n)/(peak*24)))}%. Saved by scaling ${rs((peak*24-sum(v))*6*30)} a month. SLA breach hours per day: ${br}.</p>`;
+$('c').innerHTML=v.map((x,i)=>`<div class="${x<n[i]?'b':''}" title="Hour ${i}: ${x} serving, ${n[i]} needed" style="height:${100*x/peak}%"></div>`).join('');
+}
+run();
+</script>
