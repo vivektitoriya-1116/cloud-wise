@@ -12,27 +12,102 @@
 <section id="r"></section>
 <section><b>Instances per hour</b> (red = SLA breach)<div id="c"></div></section>
 <script>
-const $=i=>document.getElementById(i),rs=x=>'₹'+Math.round(x).toLocaleString('en-IN');
-function run(){
-const t=$('t').value.split(',').map(Number);
-if(t.length!==24||t.some(x=>!(x>=0))){$('r').textContent='Enter exactly 24 non-negative numbers.';$('c').innerHTML='';return}
-const need=cap=>t.map(x=>Math.max(1,Math.ceil(x/(cap*.7))));
-const serve=n=>n.map((v,i)=>Math.min(v,n[(i+23)%24]));
-const sum=a=>a.reduce((x,y)=>x+y,0),extra=$('s').value*2+$('d').value*5;
-const vms=[[100,4],[200,8],[400,16]];
-const best=f=>Math.min(...vms.map(f));
-const od=best(([c,p])=>sum(serve(need(c)))*p*30);
-const res=best(([c,p])=>Math.max(...need(c))*p*.6*720);
-const paas=sum(serve(need(150)))*6*30;
-const prem=Math.max(...need(400))*(240000/36+3000);
-const rows=[['IaaS on-demand',od,extra],['IaaS reserved',res,extra],['PaaS',paas,extra],['SaaS',$('u').value*150,0],['On-premise',prem,0]];
-const n=need(150),v=serve(n),peak=Math.max(...n),camp=$('camp').checked,os=$('os').checked;
-const spiky=Math.max(...t)>2*sum(t)/24;
-const model=camp||os?'IaaS':'PaaS',dep=camp?(spiky?'Hybrid':'Private'):'Public';
-const why=(camp?'Data must stay on campus'+(spiky?', and peaks can burst to public cloud (sensitive data stays on campus).':', and load is steady.'):'No campus restriction, so public cloud.')+(os?' OS control needs IaaS.':camp?' Own servers are managed at VM level.':' No OS control needed, so PaaS is simpler.');
-const br=v.filter((x,i)=>x<n[i]).length;
-$('r').innerHTML=`<h2>${model} + ${dep} cloud</h2><p>${why}</p><table><tr><th>Option<th>Compute<th>Storage + transfer<th>Total / 30 days</tr>${rows.map(([a,b,e])=>`<tr><td>${a}<td>${rs(b)}<td>${rs(e)}<td><b>${rs(b+e)}</b>`).join('')}</table><p>PaaS simulation: waste with fixed peak provisioning ${Math.round(100*(1-sum(n)/(peak*24)))}%. Saved by scaling ${rs((peak*24-sum(v))*6*30)} a month. SLA breach hours per day: ${br}.</p>`;
-$('c').innerHTML=v.map((x,i)=>`<div class="${x<n[i]?'b':''}" title="Hour ${i}: ${x} serving, ${n[i]} needed" style="height:${100*x/peak}%"></div>`).join('');
+function get(id) { return document.getElementById(id); }
+function rupees(x) { return '₹' + Math.round(x).toLocaleString('en-IN'); }
+function total(list) { return list.reduce((a, b) => a + b, 0); }
+
+// STEP 1: servers needed each hour (each server is used only up to 70%)
+function serversNeeded(traffic, capacity) {
+  return traffic.map(requests => Math.max(1, Math.ceil(requests / (capacity * 0.7))));
+}
+
+// STEP 2: a new server starts working only from the next hour
+function serversWorking(needed) {
+  return needed.map((now, hour) => Math.min(now, needed[(hour + 23) % 24]));
+}
+
+function run() {
+  // STEP 3: read the form
+  const traffic = get('t').value.split(',').map(Number);
+  if (traffic.length !== 24 || traffic.some(x => !(x >= 0))) {
+    get('r').textContent = 'Enter exactly 24 non-negative numbers.';
+    get('c').innerHTML = '';
+    return;
+  }
+  const users = get('u').value;
+  const needOS = get('os').checked;
+  const onCampus = get('camp').checked;
+
+  // STEP 4: storage is Rs 2 per GB, data out is Rs 5 per GB
+  const storageCost = get('s').value * 2 + get('d').value * 5;
+
+  // STEP 5: VM sizes [requests per second, rupees per hour]
+  const vmSizes = [[100, 4], [200, 8], [400, 16]];
+
+  // IaaS on-demand: pay for hours used, take the cheapest size
+  const onDemand = Math.min(...vmSizes.map(([capacity, price]) =>
+    total(serversWorking(serversNeeded(traffic, capacity))) * price * 30));
+
+  // IaaS reserved: peak servers, 40% off, all 720 hours
+  const reserved = Math.min(...vmSizes.map(([capacity, price]) =>
+    Math.max(...serversNeeded(traffic, capacity)) * price * 0.6 * 720));
+
+  // PaaS: Rs 6 per hour, 150 requests per second
+  const needed = serversNeeded(traffic, 150);
+  const working = serversWorking(needed);
+  const paas = total(working) * 6 * 30;
+
+  // SaaS: Rs 150 per user
+  const saas = users * 150;
+
+  // On-premise: server cost over 36 months plus Rs 3000 upkeep
+  const onPremise = Math.max(...serversNeeded(traffic, 400)) * (240000 / 36 + 3000);
+
+  // STEP 6: recommendation
+  let model = 'PaaS';
+  if (needOS || onCampus) model = 'IaaS';
+
+  const average = total(traffic) / 24;
+  const hasHighPeak = Math.max(...traffic) > 2 * average;
+
+  let cloud = 'Public';
+  let reason = 'No campus restriction, so public cloud.';
+  if (onCampus && hasHighPeak) {
+    cloud = 'Hybrid';
+    reason = 'Data must stay on campus, and peaks can use public cloud.';
+  } else if (onCampus) {
+    cloud = 'Private';
+    reason = 'Data must stay on campus, and load is steady.';
+  }
+  if (needOS) reason += ' OS control needs IaaS.';
+  else if (onCampus) reason += ' Own servers are managed at VM level.';
+  else reason += ' No OS control needed, so PaaS is simpler.';
+
+  // STEP 7: show the table
+  function row(name, compute, extra) {
+    return '<tr><td>' + name + '<td>' + rupees(compute) + '<td>' + rupees(extra) +
+      '<td><b>' + rupees(compute + extra) + '</b>';
+  }
+  const peak = Math.max(...needed);
+  const waste = Math.round(100 * (1 - total(needed) / (peak * 24)));
+  const saved = (peak * 24 - total(working)) * 6 * 30;
+  const breaches = working.filter((w, hour) => w < needed[hour]).length;
+
+  get('r').innerHTML =
+    '<h2>' + model + ' + ' + cloud + ' cloud</h2><p>' + reason + '</p>' +
+    '<table><tr><th>Option<th>Compute<th>Storage + transfer<th>Total / 30 days</tr>' +
+    row('IaaS on-demand', onDemand, storageCost) +
+    row('IaaS reserved', reserved, storageCost) +
+    row('PaaS', paas, storageCost) +
+    row('SaaS', saas, 0) +
+    row('On-premise', onPremise, 0) +
+    '</table><p>PaaS simulation: waste with fixed peak provisioning ' + waste +
+    '%. Saved by scaling ' + rupees(saved) + ' a month. SLA breach hours per day: ' + breaches + '.</p>';
+
+  // STEP 8: draw the chart (red bar = not enough servers)
+  get('c').innerHTML = working.map((w, hour) =>
+    '<div class="' + (w < needed[hour] ? 'b' : '') + '" title="Hour ' + hour + ': ' + w +
+    ' serving, ' + needed[hour] + ' needed" style="height:' + (100 * w / peak) + '%"></div>').join('');
 }
 run();
 </script>
